@@ -2,3 +2,6 @@ paho-mqtt
 requests
 pandas
 supabase-py
+streamlit
+joblib
+scikit-learn
