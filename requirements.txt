@@ -2,6 +2,7 @@ paho-mqtt
 requests
 streamlit==1.36.0
 pandas==2.2.2
-supabase-py==0.11.1
+supabase
 joblib==1.4.2
 scikit-learn==1.5.0
+
