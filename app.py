@@ -1,6 +1,6 @@
 import streamlit as st
 import pandas as pd
-from supabase import create_client, Client
+from supabase.client import create_client, Client 
 import joblib
 import os
 
@@ -128,3 +128,4 @@ if not df.empty:
 
 else:
     st.warning("No data found in the `sensor_data` table. Please ensure your device is sending data.")
+
