@@ -1,13 +1,33 @@
 import streamlit as st
 import pandas as pd
-from supabase.client import create_client, Client
-import joblib
-import os
+import joblib # Required to load your machine learning model
+import os 
+from supabase.client import create_client, Client # FIXED: Required import path for supabase-py
+from sklearn.linear_model import LinearRegression # Used for type hinting and clarity
 
 # --- Supabase Configuration ---
 SUPABASE_URL = "https://omelnzdbrwfcvxbnilvp.supabase.co"
 SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9tZWxuemRicndmY3Z4Ym5pbHZwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTgyNzA5MzMsImV4cCI6MjA3Mzg0NjkzM30.OnFZsg-FFQDgamRBEsP_Sb9XK-fntVAIUj1WQRqSPU0"
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
+
+# --- Model Loading and Caching ---
+MODEL_PATH = "smart_Environment_model.h5"
+
+@st.cache_resource
+def load_model(path):
+    """Loads the pre-trained joblib model from disk."""
+    if not os.path.exists(path):
+        st.error(f"Prediction Model not found: {path}. Please ensure '{path}' is in your repository root.")
+        return None
+    try:
+        # Load the Linear Regression model
+        return joblib.load(path)
+    except Exception as e:
+        st.error(f"Error loading prediction model: {e}")
+        return None
+
+model: LinearRegression = load_model(MODEL_PATH)
+
 
 # --- Dashboard UI ---
 st.set_page_config(page_title="IoT Environmental Dashboard", layout="wide")
@@ -15,40 +35,23 @@ st.set_page_config(page_title="IoT Environmental Dashboard", layout="wide")
 st.title("🏡 IoT Environmental Monitoring")
 st.markdown("Real-time and historical data from your sensor.")
 
-# --- Model Loading and Caching ---
-# Use Streamlit's caching to load the model once
-@st.cache_resource
-def load_model():
-    """Loads the trained machine learning model."""
-    try:
-        # The model file must be in the same directory as this script.
-        model = joblib.load('smart_Environment_model.h5')
-        return model
-    except FileNotFoundError:
-        st.error("Error: The model file 'smart_Environment_model.h5' was not found. Please ensure it is in the same directory.")
-        return None
-    except Exception as e:
-        st.error(f"Error loading model: {e}")
-        return None
-
-# Load the model at the start of the app
-model = load_model()
-
 # Add a refresh button to invalidate the cache
 if st.button("🔄 Refresh Data"):
     st.cache_data.clear()
     st.rerun()
 
-@st.cache_data(ttl=60) # Cache data for 60 seconds to avoid excessive API calls
+@st.cache_data(ttl=60) # Cache data for 60 seconds
 def fetch_data():
     """Fetches all sensor data from the Supabase table."""
     try:
-        # Fetching 500 records to show a good trend on the charts
+        # Fetching records to show a good trend
         response = supabase.table("sensor_data").select("*").order("time", desc=True).limit(500).execute()
         df = pd.DataFrame(response.data)
+        
         if not df.empty:
-            df["time"] = pd.to_datetime(df["time"])
-            df = df.sort_values("time", ascending=True)
+            df["time"] = pd.to_datetime(df["time"], utc=True)
+            # Re-sort to display charts chronologically
+            df = df.sort_values("time", ascending=True).reset_index(drop=True) 
             return df
         return pd.DataFrame()
     except Exception as e:
@@ -59,10 +62,12 @@ def fetch_data():
 df = fetch_data()
 
 if not df.empty:
-    # --- Key Metrics at a Glance ---
-    st.subheader("Current Status")
+    
+    # Get the latest record for metrics
     last_record = df.iloc[-1]
     
+    # --- Key Metrics at a Glance ---
+    st.subheader("Current Status")
     col1, col2, col3, col4 = st.columns(4)
     with col1:
         st.metric(
@@ -84,38 +89,57 @@ if not df.empty:
         )
     with col4:
         st.metric(
-            label="🚶 Motion",
+            label="🚶 Motion (Raw Sensor)",
             value="Detected" if last_record['motion'] else "No Motion",
             delta_color="off"
         )
     
-    # --- Prediction from the Model ---
     st.markdown("---")
+    
+    # --- Prediction from the Model ---
     st.subheader("ML Model Prediction")
     if model is not None:
-        # Prepare the input for the model
-        # The model expects a 2D array: [[temperature, humidity]]
-        input_data = pd.DataFrame({
-            "temperature": [last_record["temperature"]],
-            "humidity": [last_record["humidity"]]
-        })
-        
-        # Make the prediction
-        predicted_motion = model.predict(input_data)[0]
-        
-        # Display the prediction in a clear way
-        prediction_status = "Motion Likely" if predicted_motion > 0.5 else "No Motion Predicted"
-        st.metric(label="Predicted Activity", value=prediction_status)
-        st.markdown(f"**Predicted motion value:** `{predicted_motion:.2f}`")
+        try:
+            # Prepare the input for the model
+            # The model expects a 2D array: [[temperature, humidity]]
+            input_data = pd.DataFrame({
+                "temperature": [last_record["temperature"]],
+                "humidity": [last_record["humidity"]]
+            })
+            
+            # Make the prediction (output is an array, we take the first element)
+            predicted_motion = model.predict(input_data)[0]
+            
+            # Define status based on a prediction threshold (e.g., if the score is > 0.5)
+            # You might need to adjust this threshold based on your model's output
+            prediction_status = "High Activity Predicted" if predicted_motion > 0.5 else "Low Activity Predicted"
+            
+            st.metric(
+                label="Predicted Activity Risk", 
+                value=prediction_status
+            )
+            st.markdown(f"**Predicted raw motion score:** `{predicted_motion:.2f}`")
+
+        except Exception as e:
+            st.warning(f"Could not generate prediction: Model prediction failed. Error: {e}")
+    else:
+        st.info("Prediction model not active or failed to load. Check the console for model file errors.")
 
     st.markdown("---")
     
     # --- Trend Charts ---
     st.subheader("Historical Trends")
-    tab1, tab2 = st.tabs(["Temperature & Humidity", "Battery Voltage"])
+    
+    trend_cols = ["temperature", "humidity"]
+    
+    # If prediction was successful, add it to the main chart
+    if model is not None and 'predicted_motion' in df.columns:
+        trend_cols.append("predicted_motion") # Assuming you want to show the trend of the score
+    
+    tab1, tab2 = st.tabs(["Temperature & Humidity & Prediction", "Battery Voltage"])
     
     with tab1:
-        st.line_chart(df.set_index("time")[["temperature", "humidity"]])
+        st.line_chart(df.set_index("time")[trend_cols])
         
     with tab2:
         st.line_chart(df.set_index("time")[["battery_voltage"]])
@@ -127,7 +151,4 @@ if not df.empty:
     st.dataframe(df.tail(25).sort_values("time", ascending=False))
 
 else:
-    st.warning("No data found in the `sensor_data` table. Please ensure your device is sending data.")
-
-
-
+    st.warning("No data found in the `sensor_data` table. Please ensure your device is sending data to Supabase.")
